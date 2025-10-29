@@ -1,44 +1,29 @@
 import {
   Injectable,
   UnauthorizedException,
-  ConflictException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcryptjs';
-import { User, UserDocument } from './schemas/user.schema';
+import { Types } from 'mongoose';
+import { UsersService } from '../users/users.service';
+import { User, UserDocument } from '../users/schemas/user.schema';
 import { SignupDto, LoginDto, AuthResponseDto } from './dto/auth.dto';
 
 @Injectable()
 export class AuthService {
   constructor(
-    @InjectModel(User.name) private userModel: Model<UserDocument>,
+    private usersService: UsersService,
     private jwtService: JwtService,
   ) {}
 
   async signup(signupDto: SignupDto): Promise<AuthResponseDto> {
-    const { email, password, name, role } = signupDto;
-
-    // Check if user already exists
-    const existingUser = await this.userModel.findOne({ email });
-    if (existingUser) {
-      throw new ConflictException('User with this email already exists');
+    const userResponse = await this.usersService.create(signupDto);
+    const user = await this.usersService.findByEmail(signupDto.email);
+    
+    if (!user) {
+      throw new UnauthorizedException('User creation failed');
     }
-
-    // Hash password
-    const hashedPassword = await bcrypt.hash(password, 12);
-
-    // Create user
-    const user = new this.userModel({
-      email,
-      password: hashedPassword,
-      name,
-      role,
-    });
-
-    await user.save();
-
+    
     return this.generateAuthResponse(user);
   }
 
@@ -46,8 +31,8 @@ export class AuthService {
     const { email, password } = loginDto;
 
     // Find user
-    const user = await this.userModel.findOne({ email, isActive: true });
-    if (!user) {
+    const user = await this.usersService.findByEmail(email);
+    if (!user || !user.isActive) {
       throw new UnauthorizedException('Invalid credentials');
     }
 
@@ -61,11 +46,16 @@ export class AuthService {
   }
 
   async validateUser(userId: string): Promise<User> {
-    const user = await this.userModel.findById(userId).select('-password');
-    if (!user || !user.isActive) {
+    try {
+      const userResponse = await this.usersService.findOne(userId);
+      const user = await this.usersService.findByEmail(userResponse.email);
+      if (!user || !user.isActive) {
+        throw new UnauthorizedException('User not found or inactive');
+      }
+      return user;
+    } catch (error) {
       throw new UnauthorizedException('User not found or inactive');
     }
-    return user;
   }
 
   private generateAuthResponse(user: UserDocument): AuthResponseDto {
